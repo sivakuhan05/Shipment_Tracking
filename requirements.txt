@@ -1,0 +1,24 @@
+# FastAPI and web framework dependencies
+fastapi==0.118.0
+uvicorn[standard]==0.37.0
+pydantic==2.11.9
+starlette==0.48.0
+
+# Database dependencies
+pymongo==4.15.1
+bson==0.5.10
+
+# Kafka dependencies
+confluent-kafka==2.11.1
+
+# HTTP client for API calls
+requests==2.32.5
+
+# Additional utilities
+python-multipart==0.0.9
+python-dotenv==1.0.0
+
+# Development dependencies (optional)
+pytest==8.3.4
+pytest-asyncio==0.24.0
+httpx==0.27.2
