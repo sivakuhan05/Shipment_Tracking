@@ -2,9 +2,30 @@
 import json
 import threading
 import time
-from confluent_kafka import Producer, Consumer, KafkaException
+from confluent_kafka import Producer, Consumer
+from confluent_kafka.admin import AdminClient, NewTopic
 from typing import Callable
 import requests
+import random
+
+# -----------------------------
+# Random name lists
+# -----------------------------
+BROKER_NAMES = [
+    "Alice Johnson", "Michael Smith", "Olivia Brown", "James Williams",
+    "Sophia Davis", "Benjamin Miller", "Emma Wilson", "Liam Moore",
+    "Isabella Taylor", "Noah Anderson"
+]
+
+PORT_NAMES = [
+    "Port of Singapore", "Port of Rotterdam", "Port of Shanghai",
+    "Port of Mumbai", "Port of Los Angeles", "Port of Hamburg",
+    "Port of Antwerp", "Port of Dubai", "Port of Busan", "Port of Santos"
+]
+DELIVERY_AGENTS = [
+    "DHL", "FedEx", "BlueDart", "Delhivery", "Amazon Logistics",
+    "Gati", "Ecom Express", "UPS", "XpressBees", "Shadowfax"
+]
 
 # Base URL for your FastAPI app
 API_BASE = "http://localhost:8000"
@@ -24,6 +45,33 @@ consumer_conf_base = {
 
 producer = Producer(producer_conf)
 
+# Admin client for topic management
+admin_client = AdminClient({"bootstrap.servers": BOOTSTRAP_SERVERS})
+
+def ensure_topics_exist(topics: list[str], num_partitions: int = 1, replication_factor: int = 1):
+    """
+    Ensure the given Kafka topics exist. Creates missing topics with provided
+    partition and replication settings. No-op if topics already exist.
+    """
+    try:
+        existing = admin_client.list_topics(timeout=10).topics
+        to_create = [
+            NewTopic(t, num_partitions=num_partitions, replication_factor=replication_factor)
+            for t in topics if t not in existing
+        ]
+        if not to_create:
+            return
+        fs = admin_client.create_topics(to_create, request_timeout=15)
+        for t, f in fs.items():
+            try:
+                f.result()
+                print(f"[kafka-admin] Topic ensured: {t}")
+            except Exception as e:
+                # If topic exists or creation races, just log
+                print(f"[kafka-admin] Topic ensure error for {t}: {e}")
+    except Exception as e:
+        print(f"[kafka-admin] Failed to ensure topics: {e}")
+
 def delivery_report(err, msg):
     if err is not None:
         print(f"[kafka] Delivery failed: {err}")
@@ -40,13 +88,11 @@ def send_event(topic: str, event: dict):
     except Exception as e:
         print(f"[kafka] Failed to send event to {topic}: {e}")
 
-# ---- Consumers + chaining logic ----
-# Topic names we will use
+# ---- Topic names ----
 TOPIC_CREATED   = "shipments_created"
 TOPIC_ARRIVED   = "shipments_arrived"
 TOPIC_CLEARED   = "shipments_cleared"
 TOPIC_DELIVERED = "shipments_delivered"
-TOPIC_CANCELLED = "shipments_cancelled"
 
 def _safe_json(msg):
     try:
@@ -54,73 +100,107 @@ def _safe_json(msg):
     except Exception:
         return None
 
+# -----------------------------
+# Event Handlers
+# -----------------------------
+
 def _handle_created_event(event: dict):
-    """On created event → call API to mark arrived at port"""
+    """On created event → wait → arrive at port + assign random broker/port"""
     shipment_id = event.get("shipment_id")
     if not shipment_id:
         return
     print(f"[consumer-created] Received created event for {shipment_id}")
 
-    url = f"{API_BASE}/shipments/{shipment_id}/arrive_port"
+    # ⏱ Wait before marking as arrived
+    time.sleep(3)
+
+    # Step 1: Mark as arrived at port
+    arrive_url = f"{API_BASE}/shipments/{shipment_id}/arrive_port"
     try:
-        resp = requests.post(url)
-        print(f"[consumer-created] Called {url}, status={resp.status_code}, body={resp.text}")
+        resp = requests.post(arrive_url)
+        print(f"[consumer-created] Called {arrive_url}, status={resp.status_code}")
     except Exception as e:
-        print(f"[consumer-created] Error calling API: {e}")
+        print(f"[consumer-created] Error calling arrive_port: {e}")
+
+    # Step 2: Patch port name
+    patch_url = f"{API_BASE}/shipments/{shipment_id}"
+    patch_body = {
+        "port_name": random.choice(PORT_NAMES)
+    }
+    try:
+        resp = requests.patch(patch_url, json=patch_body)
+        print(f"[consumer-created] Patched port, status={resp.status_code}")
+    except Exception as e:
+        print(f"[consumer-created] Error patching port: {e}")
 
 def _handle_arrived_event(event: dict):
-    """On arrived event → call API to mark cleared customs"""
+    """On arrived event → wait → clear customs"""
     shipment_id = event.get("shipment_id")
     if not shipment_id:
         return
     print(f"[consumer-arrived] Received arrived event for {shipment_id}")
 
+    # ⏱ Wait before clearing customs
+    time.sleep(3)
+
     url = f"{API_BASE}/shipments/{shipment_id}/clear_customs"
     try:
         resp = requests.post(url)
-        print(f"[consumer-arrived] Called {url}, status={resp.status_code}, body={resp.text}")
+        print(f"[consumer-arrived] Called {url}, status={resp.status_code}")
     except Exception as e:
-        print(f"[consumer-arrived] Error calling API: {e}")
+        print(f"[consumer-arrived] Error calling clear_customs: {e}")
+
+    # Step 2: Patch broker name
+    patch_url = f"{API_BASE}/shipments/{shipment_id}"
+    patch_body = {
+        "broker_name": random.choice(BROKER_NAMES)
+    }
+    try:
+        resp = requests.patch(patch_url, json=patch_body)
+        print(f"[consumer-arrived] Patched broker, status={resp.status_code}")
+    except Exception as e:
+        print(f"[consumer-arrived] Error patching broker: {e}")
 
 def _handle_cleared_event(event: dict):
-    """On cleared event → call API to mark delivered"""
+    """On cleared event → wait → deliver + assign random delivery agent"""
     shipment_id = event.get("shipment_id")
     if not shipment_id:
         return
     print(f"[consumer-cleared] Received cleared event for {shipment_id}")
 
-    url = f"{API_BASE}/shipments/{shipment_id}/deliver"
+    # ⏱ Wait before delivery
+    time.sleep(3)
+
+    # Step 1: Deliver
+    deliver_url = f"{API_BASE}/shipments/{shipment_id}/deliver"
     try:
-        resp = requests.post(url)
-        print(f"[consumer-cleared] Called {url}, status={resp.status_code}, body={resp.text}")
+        resp = requests.post(deliver_url)
+        print(f"[consumer-cleared] Called {deliver_url}, status={resp.status_code}")
     except Exception as e:
-        print(f"[consumer-cleared] Error calling API: {e}")
+        print(f"[consumer-cleared] Error calling deliver: {e}")
 
-def _handle_cancelled_event(event: dict):
-    """On cancelled event → call API to cancel shipment (optional if already handled by endpoint)."""
-    shipment_id = event.get("shipment_id")
-    if not shipment_id:
-        return
-    print(f"[consumer-cancelled] Received cancelled event for {shipment_id}")
-
-    url = f"{API_BASE}/shipments/{shipment_id}/cancel"
+    # Step 2: Patch delivery agent
+    patch_url = f"{API_BASE}/shipments/{shipment_id}"
+    patch_body = {
+        "delivery_agent_name": random.choice(DELIVERY_AGENTS)
+    }
     try:
-        resp = requests.post(url)
-        print(f"[consumer-cancelled] Called {url}, status={resp.status_code}, body={resp.text}")
+        resp = requests.patch(patch_url, json=patch_body)
+        print(f"[consumer-cleared] Patched delivery agent, status={resp.status_code}")
     except Exception as e:
-        print(f"[consumer-cancelled] Error calling API: {e}")
+        print(f"[consumer-cleared] Error patching delivery agent: {e}")
 
-# Mapping topics to handlers
+# -----------------------------
+# Consumer Threads
+# -----------------------------
 TOPIC_HANDLER_MAP = {
     TOPIC_CREATED: _handle_created_event,
     TOPIC_ARRIVED: _handle_arrived_event,
     TOPIC_CLEARED: _handle_cleared_event,
-    TOPIC_CANCELLED: _handle_cancelled_event,
 }
 
 def _consumer_thread(topic: str, handler: Callable[[dict], None]):
     conf = dict(consumer_conf_base)
-    # use unique group per run to avoid committing offsets globally if desired; keep base group for simplicity
     consumer = Consumer(conf)
     consumer.subscribe([topic])
     print(f"[kafka-consumer] Started consumer for topic: {topic}")
@@ -148,10 +228,8 @@ def _consumer_thread(topic: str, handler: Callable[[dict], None]):
         print(f"[kafka-consumer] Consumer for {topic} closed.")
 
 def start_consumers(run_in_threads: bool = True):
-    """
-    Start consumers for all chaining topics. Call this in a separate process/terminal.
-    If run_in_threads==True, starts a thread for each topic and returns immediately.
-    """
+    # Proactively ensure topics exist before subscribing
+    ensure_topics_exist([TOPIC_CREATED, TOPIC_ARRIVED, TOPIC_CLEARED, TOPIC_DELIVERED])
     threads = []
     for topic, handler in TOPIC_HANDLER_MAP.items():
         if run_in_threads:
@@ -159,16 +237,13 @@ def start_consumers(run_in_threads: bool = True):
             t.start()
             threads.append(t)
         else:
-            # blocking single-threaded consumer for the topic (useful for debugging)
             _consumer_thread(topic, handler)
     print("[kafka-utils] All consumers started.")
     return threads
 
-# allow running consumers directly: python kafka_utils.py
 if __name__ == "__main__":
     print("Starting Kafka consumers (CTRL+C to stop)...")
     start_consumers(run_in_threads=True)
-    # keep the main thread alive
     try:
         while True:
             time.sleep(1)

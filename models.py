@@ -1,14 +1,29 @@
 from pydantic import BaseModel
-from datetime import datetime   
+from datetime import datetime
+from typing import Optional
+
 # ------------------------
 # Pydantic models (for request bodies and validation)
 # ------------------------
+
 class ShipmentCreate(BaseModel):
     origin: str
     destination: str
 
+
 class ShipmentUpdateStatus(BaseModel):
     status: str
+
+
+class ShipmentUpdate(BaseModel):
+    """
+    Used by PATCH endpoint to update broker, port, delivery agent and/or status.
+    """
+    status: Optional[str] = None
+    broker_name: Optional[str] = None
+    port_name: Optional[str] = None
+    delivery_agent_name: Optional[str] = None
+
 
 # ------------------------
 # Helper to convert MongoDB docs to JSON
@@ -31,5 +46,8 @@ def shipment_helper(shipment) -> dict:
         "status": shipment["status"],
         "origin": shipment["origin"],
         "destination": shipment["destination"],
-        "timestamps": timestamps
+        "timestamps": timestamps,
+        "broker_name": shipment.get("broker_name"),
+        "port_name": shipment.get("port_name"),
+        "delivery_agent_name": shipment.get("delivery_agent_name")
     }

@@ -1,6 +1,6 @@
 # Shipment Tracking System
 
-A comprehensive shipment tracking system built with FastAPI, MongoDB, and Apache Kafka. This system manages the complete lifecycle of shipments from creation to delivery, with real-time event processing and status updates.
+A comprehensive shipment tracking system built with FastAPI, MongoDB, and Apache Kafka via Docker. This system manages the complete lifecycle of shipments from creation to delivery, with real-time event processing and status updates.
 
 ## 🚀 Features
 
@@ -17,7 +17,6 @@ A comprehensive shipment tracking system built with FastAPI, MongoDB, and Apache
 2. **AWAITING_CUSTOMS** - Shipment has arrived at destination port
 3. **CLEARED_CUSTOMS** - Customs clearance completed
 4. **DELIVERED** - Final delivery completed
-5. **CANCELLED** - Shipment cancelled (can occur at any stage)
 
 ## 🛠️ Tech Stack
 
@@ -26,7 +25,6 @@ A comprehensive shipment tracking system built with FastAPI, MongoDB, and Apache
 - **Message Queue**: Apache Kafka
 - **Containerization**: Docker & Docker Compose
 - **Dependencies**: Pydantic, PyMongo, Confluent Kafka, Requests
-- **API Documentation**: Swagger UI & ReDoc
 - **Data Validation**: Pydantic models
 
 ## 📦 Prerequisites
@@ -79,6 +77,11 @@ docker-compose up -d
 # Using Docker (recommended)
 docker run -d -p 27017:27017 --name mongodb mongo:latest
 
+# If "container name "/mongodb" is already in use" error
+docker stop mongodb
+docker rm mongodb
+docker run -d -p 27017:27017 --name mongodb mongo:latest
+
 # Or start your local MongoDB instance
 # Make sure MongoDB is running on port 27017
 ```
@@ -96,9 +99,16 @@ uvicorn main:app --reload --host 0.0.0.0 --port 8000
 # In a separate terminal, start the Kafka event consumers
 # This enables automatic shipment progression through stages
 python kafka_utils.py
+
+# Note: The app now ensures topics exist automatically at consumer startup.
+# If needed, you can also create them manually:
+# docker exec -it <kafka-container> bash -lc "kafka-topics --create --topic shipments_created --bootstrap-server localhost:9092"
+# docker exec -it <kafka-container> bash -lc "kafka-topics --create --topic shipments_arrived --bootstrap-server localhost:9092"
+# docker exec -it <kafka-container> bash -lc "kafka-topics --create --topic shipments_cleared --bootstrap-server localhost:9092"
+# docker exec -it <kafka-container> bash -lc "kafka-topics --create --topic shipments_delivered --bootstrap-server localhost:9092"
 ```
 
-### 8. Verify Installation
+### 8. Verify Installation (Optional)
 
 ```bash
 # Test the API is running
@@ -106,14 +116,6 @@ curl http://localhost:8000/docs
 
 # Or open in browser: http://localhost:8000/docs
 ```
-
-## 📚 API Documentation
-
-Once the application is running, you can access:
-
-- **Swagger UI (Interactive API Docs)**: http://localhost:8000/docs
-- **ReDoc Documentation**: http://localhost:8000/redoc
-- **Postman Collection**: Import the API endpoints for testing (recommended for development)
 
 ## 🔌 API Endpoints
 
@@ -198,15 +200,23 @@ POST /shipments/{shipment_id}/deliver
 }
 ```
 
-#### Cancel Shipment
+### Update Shipment (PATCH)
 ```http
-POST /shipments/{shipment_id}/cancel
+PATCH /shipments/{shipment_id}
+Content-Type: application/json
+
+{
+  "status": "AWAITING_CUSTOMS",         // optional
+  "broker_name": "Alice Johnson",       // optional
+  "port_name": "Port of Singapore",     // optional
+  "delivery_agent_name": "DHL"          // optional
+}
 ```
 
 **Response:**
 ```json
 {
-  "message": "Shipment 123e4567-e89b-12d3-a456-426614174000 has been cancelled",
+  "message": "Shipment updated successfully",
   "shipment": { ... }
 }
 ```
@@ -234,13 +244,10 @@ The system uses Apache Kafka for event-driven processing:
 - **shipments_arrived**: Triggered when shipment arrives at port
 - **shipments_cleared**: Triggered when customs clearance is completed
 - **shipments_delivered**: Triggered when shipment is delivered
-- **shipments_cancelled**: Triggered when shipment is cancelled
 
 ## 🗄️ Database Collections
 
-- **shipments**: Active shipments in progress
-- **delivered_shipments**: Successfully delivered shipments
-- **cancelled_shipments**: Cancelled shipments
+- **shipments**: All shipments with status and timestamps
 
 ## 🧪 Testing the API
 
@@ -269,96 +276,15 @@ The system uses Apache Kafka for event-driven processing:
 #### Progress Through Stages
 - **Arrive at Port**: POST `http://localhost:8000/shipments/{shipment_id}/arrive_port`
 - **Clear Customs**: POST `http://localhost:8000/shipments/{shipment_id}/clear_customs`
-- **Deliver**: POST `http://localhost:8000/shipments/{shipment_id}/deliver`
-- **Cancel**: POST `http://localhost:8000/shipments/{shipment_id}/cancel`
+                - **Deliver**: POST `http://localhost:8000/shipments/{shipment_id}/deliver`
+                - **Update (PATCH)**: `http://localhost:8000/shipments/{shipment_id}` with any of the optional fields
 
-### Using cURL (Alternative)
-
-#### Create a Test Shipment
-
-```bash
-curl -X POST "http://localhost:8000/shipments" \
-     -H "Content-Type: application/json" \
-     -d '{
-       "origin": "New York, USA",
-       "destination": "London, UK"
-     }'
-```
-
-**Expected Response:**
-```json
-{
-  "shipment_id": "123e4567-e89b-12d3-a456-426614174000",
-  "tracking_number": "TRK12345678",
-  "status": "IN_TRANSIT_TO_PORT"
-}
-```
-
-#### Check Shipment Status
-
-```bash
-curl -X GET "http://localhost:8000/shipments/{shipment_id}"
-```
-
-#### Progress Through Stages
-
-```bash
-# 1. Arrive at port (changes status to AWAITING_CUSTOMS)
-curl -X POST "http://localhost:8000/shipments/{shipment_id}/arrive_port"
-
-# 2. Clear customs (changes status to CLEARED_CUSTOMS)
-curl -X POST "http://localhost:8000/shipments/{shipment_id}/clear_customs"
-
-# 3. Deliver (changes status to DELIVERED)
-curl -X POST "http://localhost:8000/shipments/{shipment_id}/deliver"
-```
-
-#### Cancel a Shipment
-
-```bash
-# Cancel at any stage
-curl -X POST "http://localhost:8000/shipments/{shipment_id}/cancel"
-```
-
-### Complete Workflow Example (cURL)
-
-```bash
-# 1. Create shipment
-SHIPMENT_RESPONSE=$(curl -s -X POST "http://localhost:8000/shipments" \
-  -H "Content-Type: application/json" \
-  -d '{"origin": "New York, USA", "destination": "London, UK"}')
-
-# 2. Extract shipment_id
-SHIPMENT_ID=$(echo $SHIPMENT_RESPONSE | jq -r '.shipment_id')
-
-# 3. Check initial status
-curl -X GET "http://localhost:8000/shipments/$SHIPMENT_ID"
-
-# 4. Progress through stages
-curl -X POST "http://localhost:8000/shipments/$SHIPMENT_ID/arrive_port"
-curl -X POST "http://localhost:8000/shipments/$SHIPMENT_ID/clear_customs"
-curl -X POST "http://localhost:8000/shipments/$SHIPMENT_ID/deliver"
-```
 
 ## 🔧 Configuration
 
-### Environment Variables
-
-You can customize the following settings by creating a `.env` file:
-
-```env
-MONGODB_URL=mongodb://localhost:27017/
-KAFKA_BOOTSTRAP_SERVERS=localhost:9092
-API_BASE_URL=http://localhost:8000
-```
-
-### MongoDB Configuration
-
-The application connects to MongoDB at `mongodb://localhost:27017/` by default. Update `config.py` to change the connection string.
-
-### Kafka Configuration
-
-Kafka is configured to run on `localhost:9092`. Update `kafka_utils.py` to change the bootstrap servers.
+- **MongoDB**: The connection string defaults to `mongodb://localhost:27017/` in `config.py`. Update `config.py` to change the database or connection URL.
+- **Kafka**: The bootstrap server defaults to `localhost:9092` in `kafka_utils.py`. Update `kafka_utils.py` to change it.
+- **API Base URL**: Kafka consumers call the API at `http://localhost:8000` by default (see `kafka_utils.py`). Update if you run the API elsewhere.
 
 ## 🐳 Docker Deployment
 
@@ -397,9 +323,6 @@ volumes:
 4. Push to the branch (`git push origin feature/amazing-feature`)
 5. Open a Pull Request
 
-## 📝 License
-
-This project is licensed under the MIT License - see the LICENSE file for details.
 
 ## 🆘 Troubleshooting
 
@@ -424,8 +347,8 @@ This project is licensed under the MIT License - see the LICENSE file for detail
    - Reinstall dependencies: `pip install -r requirements.txt`
 
 5. **Kafka Consumer Not Working**:
-   - Ensure Kafka is running before starting consumers
-   - Check topic creation: `docker exec -it kafka kafka-topics --list --bootstrap-server localhost:9092`
+   - Ensure Kafka and Zookeeper are running before starting consumers
+   - Check topics: `docker exec -it <kafka-container> kafka-topics --list --bootstrap-server localhost:9092`
 
 ### Logs
 
@@ -443,9 +366,33 @@ docker ps | grep mongo           # MongoDB
 docker-compose ps                # Kafka & Zookeeper
 ```
 
-## 📞 Support
+## 🛑 Shutdown and Cleanup
 
-For support and questions, please open an issue in the repository or contact the development team.
+When you're done, shut down services and clean up resources:
+
+```bash
+# 1) Stop FastAPI (uvicorn)
+# Press CTRL+C in the terminal running uvicorn
+# On Windows, if needed:
+# Get-Process -Name uvicorn | Stop-Process
+
+# 2) Stop Kafka consumers
+# Press CTRL+C in the terminal running kafka_utils.py
+
+# 3) Stop Kafka/Zookeeper (Docker Compose)
+docker-compose down
+
+# 4) Stop and remove MongoDB container (if you started it with docker run)
+docker stop mongodb 
+docker rm mongodb
+
+# 5) Optional: remove volumes/images to reclaim space
+# If you created volumes in compose, remove them:
+# docker volume rm mongodb_data
+
+# Prune unused Docker data (be careful)
+# docker system prune -f
+```
 
 ---
 

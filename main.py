@@ -1,34 +1,29 @@
 from fastapi import FastAPI, HTTPException
 from datetime import datetime, timezone
 import uuid
-from kafka_utils import send_event, TOPIC_CREATED, TOPIC_ARRIVED, TOPIC_CLEARED, TOPIC_DELIVERED, TOPIC_CANCELLED
 
 # ------------------------
 # Local imports
 # ------------------------
-from config import (
-    shipments_collection,
-    delivered_shipments_collection,
-    cancelled_shipments_collection
-)
-from models import ShipmentCreate, shipment_helper
+from kafka_utils import send_event, TOPIC_CREATED, TOPIC_ARRIVED, TOPIC_CLEARED, TOPIC_DELIVERED
+from config import shipments_collection
+from models import ShipmentCreate, ShipmentUpdate, shipment_helper
 
 app = FastAPI()
 
 # ------------------------
-# Create shipment (Stage 1: IN_TRANSIT_TO_PORT)
+# Stage 1: Create shipment (IN_TRANSIT_TO_PORT)
 # ------------------------
 @app.post("/shipments")
 def create_shipment(data: ShipmentCreate):
     shipment = {
-        "shipment_id": str(uuid.uuid4()),                       # system-wide unique ID
+        "shipment_id": str(uuid.uuid4()),                       # unique ID
         "tracking_number": "TRK" + str(uuid.uuid4().int)[:8],   # auto-generated tracking number
-        "status": "IN_TRANSIT_TO_PORT",                         # first stage
+        "status": "IN_TRANSIT_TO_PORT",
         "origin": data.origin,
         "destination": data.destination,
         "timestamps": {
-            "created_at": datetime.now(timezone.utc),
-            "updated_at": datetime.now(timezone.utc)
+            "created_at": datetime.now(timezone.utc)
         }
     }
     shipments_collection.insert_one(shipment)
@@ -47,23 +42,13 @@ def create_shipment(data: ShipmentCreate):
 # ------------------------
 @app.get("/shipments/{shipment_id}")
 def get_shipment(shipment_id: str):
-    # First, look in the active shipments collection
     shipment = shipments_collection.find_one({"shipment_id": shipment_id})
-    
-    # If not found, look in the delivered shipments collection
-    if not shipment:
-        shipment = delivered_shipments_collection.find_one({"shipment_id": shipment_id})
-    
-    # If found in either, return it
     if shipment:
         return shipment_helper(shipment)
-    
-    # If not found anywhere, return 404
     raise HTTPException(status_code=404, detail="Shipment not found")
 
-
 # ------------------------
-# Stage 2: Arrived at Destination Port → AWAITING_CUSTOMS
+# Stage 2: Arrive at Destination Port → AWAITING_CUSTOMS
 # ------------------------
 @app.post("/shipments/{shipment_id}/arrive_port")
 def arrive_at_port(shipment_id: str):
@@ -78,7 +63,7 @@ def arrive_at_port(shipment_id: str):
         {"shipment_id": shipment_id},
         {"$set": {
             "status": "AWAITING_CUSTOMS",
-            "timestamps.updated_at": datetime.now(timezone.utc)
+            "timestamps.arrived_at": datetime.now(timezone.utc)
         }}
     )
 
@@ -87,8 +72,10 @@ def arrive_at_port(shipment_id: str):
     # 🔥 Publish Kafka "arrived" event
     send_event(TOPIC_ARRIVED, shipment_helper(updated_shipment))
 
-    return {"message": f"Shipment {shipment_id} arrived at destination port and is awaiting customs.",
-            "shipment": shipment_helper(updated_shipment)}
+    return {
+        "message": f"Shipment {shipment_id} arrived at destination port and is awaiting customs.",
+        "shipment": shipment_helper(updated_shipment)
+    }
 
 # ------------------------
 # Stage 3: Customs Clearance → CLEARED_CUSTOMS
@@ -106,7 +93,7 @@ def clear_customs(shipment_id: str):
         {"shipment_id": shipment_id},
         {"$set": {
             "status": "CLEARED_CUSTOMS",
-            "timestamps.updated_at": datetime.now(timezone.utc)
+            "timestamps.cleared_at": datetime.now(timezone.utc)
         }}
     )
 
@@ -115,8 +102,10 @@ def clear_customs(shipment_id: str):
     # 🔥 Publish Kafka "cleared" event
     send_event(TOPIC_CLEARED, shipment_helper(updated_shipment))
 
-    return {"message": f"Shipment {shipment_id} cleared customs successfully.",
-            "shipment": shipment_helper(updated_shipment)}
+    return {
+        "message": f"Shipment {shipment_id} cleared customs successfully.",
+        "shipment": shipment_helper(updated_shipment)
+    }
 
 # ------------------------
 # Stage 4: Final Delivery → DELIVERED
@@ -134,13 +123,11 @@ def deliver_shipment(shipment_id: str):
         {"shipment_id": shipment_id},
         {"$set": {
             "status": "DELIVERED",
-            "timestamps.updated_at": datetime.now(timezone.utc)
+            "timestamps.delivered_at": datetime.now(timezone.utc)
         }}
     )
 
     updated_shipment = shipments_collection.find_one({"shipment_id": shipment_id})
-    delivered_shipments_collection.insert_one(updated_shipment)
-    shipments_collection.delete_one({"shipment_id": shipment_id})
 
     # 🔥 Publish Kafka "delivered" event
     send_event(TOPIC_DELIVERED, shipment_helper(updated_shipment))
@@ -151,24 +138,38 @@ def deliver_shipment(shipment_id: str):
     }
 
 # ------------------------
-# Cancel shipment
+# Patch shipment (broker, port, delivery agent, status)
 # ------------------------
-@app.post("/shipments/{shipment_id}/cancel")
-def cancel_shipment(shipment_id: str):
+@app.patch("/shipments/{shipment_id}")
+def update_shipment(shipment_id: str, update_data: ShipmentUpdate):
     shipment = shipments_collection.find_one({"shipment_id": shipment_id})
     if not shipment:
         raise HTTPException(status_code=404, detail="Shipment not found")
-    
-    shipment["status"] = "CANCELLED"
-    shipment["timestamps"]["updated_at"] = datetime.now(timezone.utc)
 
-    cancelled_shipments_collection.insert_one(shipment)
-    shipments_collection.delete_one({"shipment_id": shipment_id})
+    update_fields = {}
 
-    # 🔥 Publish Kafka "cancelled" event
-    send_event(TOPIC_CANCELLED, shipment_helper(shipment))
+    if update_data.status:
+        update_fields["status"] = update_data.status
+    if update_data.broker_name:
+        update_fields["broker_name"] = update_data.broker_name
+    if update_data.port_name:
+        update_fields["port_name"] = update_data.port_name
+    if update_data.delivery_agent_name:
+        update_fields["delivery_agent_name"] = update_data.delivery_agent_name
 
+    if not update_fields:
+        raise HTTPException(status_code=400, detail="No fields provided for update")
+
+    result = shipments_collection.update_one(
+        {"shipment_id": shipment_id},
+        {"$set": update_fields}
+    )
+
+    if result.modified_count == 0:
+        raise HTTPException(status_code=400, detail="No fields were updated")
+
+    updated_shipment = shipments_collection.find_one({"shipment_id": shipment_id})
     return {
-        "message": f"Shipment {shipment_id} has been cancelled",
-        "shipment": shipment_helper(shipment)
+        "message": "Shipment updated successfully",
+        "shipment": shipment_helper(updated_shipment)
     }
