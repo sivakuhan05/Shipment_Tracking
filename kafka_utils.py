@@ -112,7 +112,7 @@ def _handle_created_event(event: dict):
     print(f"[consumer-created] Received created event for {shipment_id}")
 
     # ⏱ Wait before marking as arrived
-    time.sleep(3)
+    time.sleep(10)
 
     # Step 1: Mark as arrived at port
     arrive_url = f"{API_BASE}/shipments/{shipment_id}/arrive_port"
@@ -141,7 +141,7 @@ def _handle_arrived_event(event: dict):
     print(f"[consumer-arrived] Received arrived event for {shipment_id}")
 
     # ⏱ Wait before clearing customs
-    time.sleep(3)
+    time.sleep(8)
 
     url = f"{API_BASE}/shipments/{shipment_id}/clear_customs"
     try:
@@ -169,7 +169,7 @@ def _handle_cleared_event(event: dict):
     print(f"[consumer-cleared] Received cleared event for {shipment_id}")
 
     # ⏱ Wait before delivery
-    time.sleep(3)
+    time.sleep(8)
 
     # Step 1: Deliver
     deliver_url = f"{API_BASE}/shipments/{shipment_id}/deliver"
